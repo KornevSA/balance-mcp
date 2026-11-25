@@ -9,6 +9,9 @@
 // Токен — HMAC от операции и полей (util.ts), 15 минут. Где делать нечего (уже есть, ничего не изменится)
 // или нельзя (дубли, документ бухгалтера, режим выключен) — токена нет.
 //
+// Платёжное поручение (задача 25.11.2026, balance POST /onec/{org}/payment-orders, право onec.documents + onec.write):
+// оплата поставщику, прочее списание или ЕНП — непроведённым, в банк не отправляется; превью — настоящий dry_run 1С.
+//
 // Документы поставщиков (задача пользователя 13.10.2026, balance class/onec_api_supplier.php, право onec.write):
 // поступление или счёт от поставщика из входящего документа Диадока, Saby (16.10.2026) или из данных пользователя,
 // поставщик по ИНН с договором, номенклатура и правка такого документа (PUT). Чтение Диадока и Saby — edo.ts.
@@ -510,7 +513,8 @@ export function registerOneCWriteTools(server: McpServer) {
       "Провести (post), отменить проведение (unpost), пометить на удаление (delete — физически не удаляется, проведённый " +
       "распроводится) или снять пометку (restore) у документа 1С, КОТОРЫЙ СОЗДАЛ balance: счёт или акт, отправленный из " +
       "balance, оплата картой и её реализация из выгрузки, акт сверки из MCP, поступление или счёт от поставщика, созданные " +
-      "через MCP (create_onec_supplier_document). Документы бухгалтера (выписки, касса, ручные) " +
+      "через MCP (create_onec_supplier_document), платёжное поручение из create_onec_payment_order (у счёта с интеграцией " +
+      "с банком 1С платёжку не проводит: проведённая ушла бы в банк). Документы бухгалтера (выписки, касса, ручные) " +
       "не трогаются — balance откажет. Закрытый период 1С не обходится. Только по явной просьбе. ДВУХШАГОВО: без confirm — " +
       "документ, откуда он и что изменится; с confirm — действие. Документ — doc_id (balance) или org_id + onec_id.",
     inputSchema: {
@@ -998,6 +1002,94 @@ export function registerOneCWriteTools(server: McpServer) {
     return errors ? fail(text) : ok(text, { org_id: a.org_id, items });
   });
 
+  server.registerTool("create_onec_payment_order", {
+    title: "Платёжное поручение в 1С: оплата поставщику, прочее списание, ЕНП (с подтверждением)",
+    description:
+      "Создать в 1С ИСХОДЯЩЕЕ платёжное поручение — то, что потом уходит в банк. Только по явной просьбе пользователя: это " +
+      "деньги организации. Платёжка создаётся НЕПРОВЕДЁННОЙ и в банк НЕ отправляется — ни balance, ни 1С её не отправляют: " +
+      "отправка вручную (Клиент-Банк или ДиректБанк в 1С), после проверки человеком. Списание с расчётного счёта придёт потом " +
+      "выпиской. Виды: operation=supplier_payment (по умолчанию) — оплата поставщику (договор — contract_id из " +
+      "list_onec_contracts, по умолчанию основной; НДС — по договору или vat_rate); other — прочее списание (без договора и " +
+      "НДС); tax — ЕНП (только amount: получателя, счёт Казначейства, КБК и назначение 1С берёт по правилам уплаты). " +
+      "Получатель — counterparty_id (search_onec_counterparties) или counterparty_inn. Счёт получателя 1С берёт по " +
+      "контрагенту: counterparty_account_id или его основной/единственный счёт; нет счёта — отказ (счёт заводит бухгалтер в " +
+      "карточке контрагента), несколько без основного — отказ со списком (передайте counterparty_account_id). Счёт списания — " +
+      "bank_account_id, по умолчанию основной счёт организации. Назначение — purpose (1С допишет «Сумма …» и НДС, как форма; " +
+      "purpose_exact — как есть). Повтор тех же полей (или того же key) не создаёт дубль. post=true — только если об этом " +
+      "явно попросили; у счёта с интеграцией с банком проведённая платёжка ушла бы в банк сама, поэтому 1С такое не " +
+      "проводит. ДВУХШАГОВО: без confirm — пробная запись в 1С с откатом (получатель, счета, договор, сумма, НДС, назначение, " +
+      "проверки и похожие платежи) и токен, ничего не создаётся; с confirm и ТЕМИ ЖЕ полями — запись. Отменить созданную " +
+      "из MCP — set_onec_document_state (delete).",
+    inputSchema: {
+      org_id: orgId(),
+      operation: z.enum(["supplier_payment", "other", "tax"]).optional()
+        .describe("supplier_payment — оплата поставщику (по умолчанию), other — прочее списание, tax — ЕНП (единый налоговый платёж)"),
+      counterparty_id: onecUuid("получателя").optional().describe("Получатель (search_onec_counterparties); не для tax"),
+      counterparty_inn: z.string().regex(INN_RE, "10 или 12 цифр").optional().describe("ИНН получателя — вместо counterparty_id"),
+      counterparty_kpp: z.string().regex(/^\d{9}$/, "9 цифр").optional().describe("КПП получателя — уточняет поиск по ИНН"),
+      counterparty_account_id: onecUuid("банковского счёта получателя").optional()
+        .describe("Счёт получателя (bank_accounts в get_onec_counterparty); по умолчанию — его основной или единственный"),
+      bank_account_id: onecUuid("банковского счёта организации").optional().describe("Счёт списания; по умолчанию — основной счёт организации"),
+      contract_id: onecUuid("договора с поставщиком").optional().describe("Только supplier_payment: договор (list_onec_contracts); по умолчанию — основной"),
+      amount: z.number().positive().describe("Сумма платежа, ₽, до копеек"),
+      vat_rate: z.string().min(1).max(20).optional()
+        .describe("Только supplier_payment: ставка НДС 22, 20, 10, 7, 5, 0, none или код 1С; по умолчанию — по договору"),
+      vat_amount: z.number().nonnegative().optional().describe("Только supplier_payment: сумма НДС, если не «в том числе» по ставке"),
+      purpose: z.string().min(1).max(210).optional().describe("Назначение платежа (до 210 символов); 1С допишет сумму и НДС"),
+      purpose_exact: z.boolean().optional().describe("Записать purpose как есть, без суммы и НДС (по умолчанию false)"),
+      date: date("Дата платёжки (по умолчанию сегодня)").optional(),
+      priority: z.number().int().min(1).max(5).optional().describe("Очерёдность платежа 1–5 (по умолчанию 5)"),
+      comment: z.string().max(500).optional().describe("Комментарий в 1С"),
+      key: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/, "латиница, цифры и . _ : -").optional()
+        .describe("Свой ключ повтора (по умолчанию — из полей): нужен, только если это второй такой же платёж"),
+      post: z.boolean().optional().describe("Провести — только если об этом явно попросили (по умолчанию false)"),
+      confirm: confirm(),
+    },
+    annotations: WRITE,
+  }, async (a, extra) => {
+    const op = a.operation ?? "supplier_payment";
+    if (op === "tax" && (a.counterparty_id || a.counterparty_inn || a.counterparty_account_id || a.contract_id || a.vat_rate || a.vat_amount !== undefined || a.purpose)) {
+      return fail("Для operation=tax передаются только amount, date, bank_account_id, priority, comment, key, post: получателя, счёт, КБК и назначение ЕНП 1С заполняет сама.");
+    }
+    if (op !== "tax" && !a.counterparty_id && !a.counterparty_inn) return fail("Нужен получатель: counterparty_id (search_onec_counterparties) или counterparty_inn.");
+    if (a.counterparty_id && a.counterparty_inn) return fail("Передайте что-то одно: counterparty_id или counterparty_inn.");
+    if (op === "other" && (a.contract_id || a.vat_rate || a.vat_amount !== undefined)) return fail("У прочего списания нет договора и НДС — уберите contract_id, vat_rate, vat_amount.");
+    if (a.purpose_exact && !a.purpose) return fail("purpose_exact — вместе с purpose.");
+    if (Math.round(a.amount * 100) / 100 !== a.amount) return fail("amount — до копеек.");
+    const fields = {
+      org_id: a.org_id, operation: op,
+      onec_counterparty_id: lc(a.counterparty_id), counterparty_inn: a.counterparty_inn ?? null, counterparty_kpp: a.counterparty_kpp ?? null,
+      onec_counterparty_account_id: lc(a.counterparty_account_id), onec_bank_account_id: lc(a.bank_account_id),
+      onec_contract_id: lc(a.contract_id), amount: a.amount, vat_rate: a.vat_rate?.trim() || null, vat_amount: a.vat_amount ?? null,
+      purpose: a.purpose?.trim() || null, purpose_exact: a.purpose_exact ?? false, date: a.date ?? null, priority: a.priority ?? null,
+      comment: a.comment?.trim() || null, key: a.key ?? null, post: a.post ?? false,
+    };
+    const { org_id: _org, ...rest } = fields;
+    const body = dropNulls(rest);
+    const path = `/onec/${a.org_id}/payment-orders`;
+
+    if (!a.confirm) {
+      const env = await call(extra, "POST", path, { ...body, dry_run: true });
+      if (!env.ok) return onecFail(env);
+      const d = env.data || {};
+      const text = paymentOrderText(d);
+      if (d.result === "blocked") return fail(`${text}\nСоздать нельзя: ${d.blocked}${recipientAccountsText(d.recipient_accounts)}`);
+      if (d.will === "nothing") return nothingToDo(`${text}\n${d.note ?? "Такая платёжка уже есть"}`, d);
+      return preview("onec_payment_order", 0, fields, text, d);
+    }
+    const v = verifyConfirmToken(a.confirm, "onec_payment_order", 0, fields);
+    if (!v.ok) return badToken("create_onec_payment_order", v.reason);
+    const env = await call(extra, "POST", path, body);
+    if (!env.ok) return onecFail(env);
+    const d = env.data || {};
+    const doc = d.document || {};
+    return ok(`Платёжное поручение ${d.result === "created" ? "создано" : "уже было"} в 1С org ${d.org_id ?? a.org_id}: ${docLine(doc)} ` +
+      `(id ${doc.id ?? d.onec_id}), ${doc.posted ? "проведено" : "не проведено"}. В банк не отправлено — отправка вручную ` +
+      "(Клиент-Банк или ДиректБанк в 1С)." +
+      ((d.warnings || []).length ? `\n⚠ ${(d.warnings as string[]).join("\n⚠ ")}` : "") +
+      "\nПроверить — get_onec_document; PDF — get_onec_document_pdf; отменить — set_onec_document_state (delete).", d);
+  });
+
   server.registerTool("update_onec_supplier_payment", {
     title: "Оплата поставщику в 1С: другой контрагент или договор (с подтверждением)",
     description:
@@ -1063,6 +1155,46 @@ function paymentEditText(d: any): string {
       ((d.vat_invoice_entries || []).length ? `; проводки: ${ent(d.vat_invoice_entries)}` : "") : "",
     d.note,
   ]);
+}
+
+/** Превью платёжного поручения: получатель и его счёт, счёт списания, договор, сумма, НДС, назначение, проверки. */
+function paymentOrderText(d: any): string {
+  const doc = d.document || {};
+  const acc = (s: any) => s?.account
+    ? `№ ${s.account.number ?? "—"} в ${s.account.bank ?? "—"} (БИК ${s.account.bik ?? "—"}, id ${s.account.id ?? "—"})` : "—";
+  const r = doc.recipient || {};
+  const p = doc.payer || {};
+  const b = doc.budget;
+  const dups = ((d.duplicates || []) as any[]).map((x) =>
+    `${x.kind === "payment_order" ? "платёжка" : "списание"} № ${x.number ?? "—"} от ${String(x.date ?? "").slice(0, 10)} на ` +
+    `${money(x.amount)}${x.posted ? "" : " (не проведён)"} (id ${x.id})`);
+  return `Платёжное поручение в 1С org ${d.org_id}${d.organization ? ` «${d.organization}»` : ""}` +
+    (doc.operation_name ? ` — ${doc.operation_name}` : "") + ":\n" + lines([
+    doc.id ? `Получатель: ${r.name ?? "—"}, ИНН ${r.inn || "—"}${r.kpp ? `, КПП ${r.kpp}` : ""}` : "",
+    doc.id ? `Счёт получателя: ${acc(r)}` : "",
+    doc.id ? `Плательщик: ${p.name ?? "—"}, счёт списания ${acc(p)}` : "",
+    doc.contract?.name ? `Договор: «${doc.contract.name}» (id ${doc.contract.id})` : "",
+    doc.id ? `Сумма ${money(doc.amount)}; НДС: ${doc.vat_rate ? `${doc.vat_rate}, ${money(doc.vat_amount)}` : "без ставки"}` : "",
+    doc.purpose ? `Назначение: ${String(doc.purpose).replace(/\n/g, " / ")}` : "",
+    b ? `Платёж в бюджет: ${b.tax ?? "—"}, КБК ${b.kbk ?? "—"}, ОКТМО ${b.oktmo ?? "—"}, статус ${b.status ?? "—"}` : "",
+    doc.id ? `Дата ${doc.date ?? "—"}, очерёдность ${doc.priority ?? "—"}, № ${doc.number ?? "—"}${d.will === "create" ? " (номер пробный)" : ""}; ` +
+      `проводить: ${d.post ? "да" : "нет"}` : "",
+    doc.bank_integration ? `У счёта списания интеграция с банком «${doc.bank_integration}»: проведённая платёжка уйдёт в банк сама` : "",
+    doc.direct_bank ? "ДиректБанк у организации настроен — отправлять из 1С кнопкой, после проверки" : "",
+    d.external_id ? `Ключ (external_id): ${d.external_id}` : "",
+    ...((d.warnings || []) as string[]).map((w) => `⚠ ${w}`),
+    ...dups.map((x) => `Похожий платёж: ${x}`),
+    d.note ?? "",
+  ]);
+}
+
+/** Счета получателя, когда 1С не выбрала счёт сама. */
+function recipientAccountsText(ra: any): string {
+  const accs = (ra?.bank_accounts || []) as any[];
+  if (!accs.length) return "";
+  return `\nСчета «${ra.counterparty?.name ?? "получателя"}» в 1С (передайте нужный в counterparty_account_id):\n` + lines(accs.map((x) =>
+    `№ ${x.number ?? "—"} в ${x.bank ?? "—"} (БИК ${x.bik ?? "—"})${x.is_main ? ", основной" : ""}${x.closed_at ? `, закрыт ${String(x.closed_at).slice(0, 10)}` : ""}` +
+    `, id ${x.id}`));
 }
 
 /** Текст ошибки из результата fail() — для сводки по нескольким оплатам. */

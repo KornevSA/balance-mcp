@@ -20,7 +20,7 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const KINDS = [
   "sale", "sale_return", "sale_correction", "invoice", "vat_invoice", "purchase", "supplier_invoice",
-  "bank_in", "bank_out", "cash_in", "cash_out", "card_payment", "reconciliation",
+  "bank_in", "bank_out", "cash_in", "cash_out", "card_payment", "reconciliation", "payment_order",
 ] as const;
 
 const orgId = () => z.number().int().positive().describe("Организация = база 1С: org_id из list_onec_bases");

@@ -508,3 +508,96 @@ test("поставщик без ИНН: договор налогового аг
   assert.equal(noContract.isError, true);
   assert.equal(calls.length, 1, "в balance ходили только за превью");
 });
+
+// ---------------------------------------------------------------- платёжное поручение
+const ERT = "33610447-b620-11ec-8f54-00155d00030f";
+const ERT_ACC = "2fd87355-46b8-11f1-a7eb-00155d013700";
+const poDoc = (n: string) => ({ id: "1049cd18-1919-ec1d-401e-2fff5d1d8cdc", kind: "payment_order", kind_name: "Платежное поручение", number: n,
+  date: "2026-11-26", amount: 6690.38, posted: false, deleted: false, operation: "ОплатаПоставщику", operation_name: "Оплата поставщику",
+  counterparty: { id: ERT, name: "ЭР-ТЕЛЕКОМ ХОЛДИНГ АО" },
+  payer: { name: "ИП Корнев Сергей Александрович", inn: "701734385637", kpp: "", account: { id: "d1abd772-c1d8-11ea-a67b-00155d00030f", number: "40802810514400003141", bank: "Филиал \"Центральный\" Банка ВТБ (ПАО)", bik: "044525411" } },
+  recipient: { id: ERT, name: "АО \"ЭР-ТЕЛЕКОМ ХОЛДИНГ\"", inn: "5902202276", kpp: "", account: { id: ERT_ACC, number: "40702810199933442628", bank: "ФИЛИАЛ \"НИЖЕГОРОДСКИЙ\" АО \"АЛЬФА-БАНК\"", bik: "042202824" } },
+  contract: { id: "33610448-b620-11ec-8f54-00155d00030f", name: "Основной договор" },
+  purpose: "Оплата по лицевому счёту № 700180990009957\nСумма 6690-38\nВ т.ч. НДС  (22%) 1206-46", vat_rate: "НДС22", vat_amount: 1206.46, priority: 5,
+  budget: null, bank_integration: null, direct_bank: true, write_off: null });
+const poPreview = okEnv({ org_id: 1, organization: "Корнев С. А. ИП", dry_run: true, kind: "payment_order", operation: "supplier_payment",
+  external_id: "balance:po:0123456789abcdef0123456789abcdef", post: false, result: "absent", will: "create", document: poDoc("000Б-000193"),
+  warnings: ["Дата платёжки 05.08.2026 — в прошлом: банк принимает поручения не старше 10 дней"],
+  duplicates: [{ id: "551e6fb6-8fcc-11f1-a81f-00155d017501", kind: "payment_order", number: "000Б-000150", date: "2026-08-04T09:19:38", amount: 6690.38, posted: true }],
+  note: "Будет создано платёжное поручение без проведения. В банк не отправляется" });
+
+test("платёжка: превью — dry_run, получатель, счета, НДС, назначение, похожие платежи, токен", async () => {
+  route("POST", "/onec/1/payment-orders", poPreview);
+  const r = await callTool("create_onec_payment_order", { org_id: 1, counterparty_id: ERT.toUpperCase(), counterparty_account_id: ERT_ACC,
+    amount: 6690.38, purpose: "Оплата по лицевому счёту № 700180990009957" });
+  assert.equal(calls.length, 1);
+  const b = calls[0].body;
+  assert.equal(b.dry_run, true);
+  assert.equal(b.operation, "supplier_payment");
+  assert.equal(b.onec_counterparty_id, ERT, "id в нижнем регистре");
+  assert.equal(b.onec_counterparty_account_id, ERT_ACC);
+  assert.equal(b.post, false, "post по умолчанию false");
+  assert.ok(!("onec_contract_id" in b) && !("vat_rate" in b) && !("key" in b), "необязательные поля не уходят");
+  assert.ok(tokenFrom(r));
+  const t = textOf(r);
+  assert.match(t, /Получатель: АО "ЭР-ТЕЛЕКОМ ХОЛДИНГ", ИНН 5902202276/);
+  assert.match(t, /Счёт получателя: № 40702810199933442628/);
+  assert.match(t, /НДС: НДС22, 1\s?206,46/);
+  assert.match(t, /Назначение: Оплата по лицевому счёту № 700180990009957 \/ Сумма 6690-38/);
+  assert.match(t, /Похожий платёж: платёжка № 000Б-000150/);
+  assert.match(t, /проводить: нет/);
+  assert.match(t, /Ничего не записано/);
+});
+
+test("платёжка: подтверждение — запись без dry_run; другое поле — токен не подходит", async () => {
+  route("POST", "/onec/1/payment-orders", (c) => c.body.dry_run ? poPreview
+    : okEnv({ org_id: 1, dry_run: false, result: "created", external_id: "balance:po:0123456789abcdef0123456789abcdef", document: poDoc("000Б-000193"), warnings: [] }, 200));
+  const args = { org_id: 1, counterparty_id: ERT, counterparty_account_id: ERT_ACC, amount: 6690.38, purpose: "Оплата" };
+  const p = await callTool("create_onec_payment_order", args);
+  const bad = await callTool("create_onec_payment_order", { ...args, amount: 6690.39, confirm: tokenFrom(p) });
+  assert.equal(bad.isError, true);
+  assert.match(textOf(bad), /Токен подтверждения не совпал/);
+  calls = [];
+  const r = await callTool("create_onec_payment_order", { ...args, post: false, confirm: tokenFrom(p) });
+  assert.equal(r.isError, undefined, textOf(r));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.dry_run, undefined, "запись без dry_run");
+  assert.match(textOf(r), /создано в 1С org 1/);
+  assert.match(textOf(r), /В банк не отправлено/);
+});
+
+test("платёжка: 1С не выбрала счёт получателя — отказ без токена, со списком счетов", async () => {
+  route("POST", "/onec/1/payment-orders", okEnv({ org_id: 1, dry_run: true, kind: "payment_order", result: "blocked", will: "nothing",
+    blocked: "1С отказала: У контрагента «ЭР-ТЕЛЕКОМ ХОЛДИНГ АО» несколько счетов и ни один не основной",
+    recipient_accounts: { counterparty: { id: ERT, name: "ЭР-ТЕЛЕКОМ ХОЛДИНГ АО" }, bank_accounts: [
+      { id: "33610449-b620-11ec-8f54-00155d00030f", number: "40702810099914353001", bank: "АЛЬФА-БАНК", bik: "042202824", is_main: false },
+      { id: ERT_ACC, number: "40702810199933442628", bank: "АЛЬФА-БАНК", bik: "042202824", is_main: false }] } }));
+  const r = await callTool("create_onec_payment_order", { org_id: 1, counterparty_id: ERT, amount: 100 });
+  assert.equal(r.isError, true);
+  assert.equal(tokenFrom(r), undefined);
+  assert.match(textOf(r), /Создать нельзя: 1С отказала: У контрагента/);
+  assert.match(textOf(r), /передайте нужный в counterparty_account_id/);
+  assert.match(textOf(r), /№ 40702810099914353001/);
+});
+
+test("платёжка: уже создана — без токена; ЕНП — только сумма, лишние поля — отказ без запроса", async () => {
+  route("POST", "/onec/1/payment-orders", okEnv({ org_id: 1, dry_run: true, kind: "payment_order", result: "exists", will: "nothing",
+    document: poDoc("000Б-000194"), note: "Эта платёжка уже создана в 1С из balance (ключ balance:po:x) — ничего не создаётся" }));
+  const r = await callTool("create_onec_payment_order", { org_id: 1, counterparty_id: ERT, amount: 100 });
+  assert.equal(tokenFrom(r), undefined);
+  assert.match(textOf(r), /уже создана/);
+  assert.match(textOf(r), /Подтверждать нечего/);
+  calls = [];
+  route("POST", "/onec/1/payment-orders", poPreview);
+  await callTool("create_onec_payment_order", { org_id: 1, operation: "tax", amount: 1000 });
+  assert.equal(calls[0].body.operation, "tax");
+  assert.ok(!("onec_counterparty_id" in calls[0].body));
+  calls = [];
+  const bad = await callTool("create_onec_payment_order", { org_id: 1, operation: "tax", amount: 1000, counterparty_id: ERT });
+  assert.equal(bad.isError, true);
+  const noCp = await callTool("create_onec_payment_order", { org_id: 1, amount: 1000 });
+  assert.equal(noCp.isError, true);
+  const other = await callTool("create_onec_payment_order", { org_id: 1, operation: "other", counterparty_id: ERT, amount: 10, vat_rate: "22" });
+  assert.equal(other.isError, true);
+  assert.equal(calls.length, 0, "с ошибкой в полях в balance не ходим");
+});
