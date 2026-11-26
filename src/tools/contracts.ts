@@ -49,7 +49,7 @@ export function registerContractTools(server: McpServer) {
       contract_type: z.string().min(1).max(64).optional()
         .describe("Код печатной формы (как в карточке: routerai_v3, routerai_reseller, sms, email…); без него — документ бренда"),
       org_id: z.number().int().positive().optional().describe("Наша организация (list_organizations); без него — по документу бренда или форме"),
-      vat: z.enum(["5", "22", "no"]).optional().describe("НДС по договору: 5, 22 или no (без НДС)"),
+      vat: z.enum(["5", "7", "22", "no"]).optional().describe("НДС по договору: 5, 7, 22 или no (без НДС; лицензия ПО RouterAI — no)"),
       contract_number: z.string().min(1).max(50).optional().describe("Номер; без него — следующий по правилу карточки"),
       contract_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Дата, ГГГГ-ММ-ДД; без неё — сегодня"),
       contract_name: z.string().min(1).max(1000).optional().describe("Название: «Договор», «Лицензионный договор»…"),
@@ -96,7 +96,7 @@ export function registerContractTools(server: McpServer) {
       comment: z.string().max(5000).optional().describe("Комментарий (пустая строка — очистить)"),
       contract_type: z.string().min(1).max(64).optional()
         .describe("Код печатной формы (как в карточке: routerai_v3, routerai_reseller, sms, email…)"),
-      vat: z.enum(["5", "22", "no"]).optional().describe("НДС по договору: 5, 22 или no (без НДС)"),
+      vat: z.enum(["5", "7", "22", "no"]).optional().describe("НДС по договору: 5, 7, 22 или no (без НДС; лицензия ПО RouterAI — no)"),
       org_id: z.number().int().positive().optional().describe("Наша организация (list_organizations)"),
     },
   }, async (a, extra) => {
