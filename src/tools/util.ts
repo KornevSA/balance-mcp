@@ -21,7 +21,8 @@ export function qs(params: Record<string, any>): string {
 
 // Публичный базовый URL balance (https://balance.99p.ru) из заголовков ТЕКУЩЕГО
 // MCP-запроса (X-Forwarded-*, как reqBase в index.ts) — web-UI и MCP живут на одном
-// хосте. Нужен тулзам, отдающим ссылки для человека (create_customer_upload_link):
+// хосте. Нужен тулзам, отдающим ссылки загрузки (create_customer_upload_link,
+// create_customer_file_upload_url):
 // сам balance API зовётся по внутреннему http://web и публичного хоста не знает.
 export function publicBaseOf(extra: any): string {
   const headers = extra?.requestInfo?.headers ?? {};

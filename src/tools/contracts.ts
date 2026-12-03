@@ -134,8 +134,9 @@ export function registerContractTools(server: McpServer) {
     description:
       "Прикрепить УЖЕ ЗАГРУЖЕННЫЙ файл контрагента к его договору — прежде всего подписанный клиентом экземпляр " +
       "(скан, PDF с подписью, правленый docx). Байты сюда не передаются: сначала файл контрагенту — " +
-      "create_customer_upload_link (вложение из чата, файл пользователя), upload_customer_file_from_url или " +
-      "upload_customer_file, потом этот вызов с file_id. Файл обязан принадлежать тому же контрагенту. " +
+      "create_customer_file_upload_url (файл у вас на диске, curl -T), create_customer_upload_link (вложение " +
+      "из чата, файл пользователя), upload_customer_file_from_url или upload_customer_file, потом этот вызов " +
+      "с file_id. Файл обязан принадлежать тому же контрагенту. " +
       "У вложения один договор: файл, уже прикреплённый к другому договору, вернёт ошибку с его contract_id. " +
       "Статус договора НЕ меняется — если договор теперь подписан обеими сторонами, отдельно " +
       "update_contract(contract_status=2). Файл появится в «Файлах» карточки договора в balance.",

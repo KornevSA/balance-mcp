@@ -1,0 +1,49 @@
+# Запасной вход для загрузки файлов агента в balance.99p.ru (MCP create_customer_file_upload_url).
+# Подключается одной строкой `import balance-upload.caddy` внутри блока https://cloudai.am
+# (рядом с `import chat-upload.caddy`). Источник: репозиторий balance-mcp,
+# upload-relay/balance-upload.caddy (там вместо ключа стоит __RELAY_KEY__; настоящий ключ есть
+# только в этом файле и в .env balance на проде).
+#
+# Зачем: облачной среде Claude balance.99p.ru недоступен (в разрешённых доменах только
+# cloudai.am). Тогда агент грузит файл сюда.
+#
+# Что делает: принимает только PUT /balance-upload/<ключ>/<токен> и пересылает на balance
+# как PUT /upload/?t=<токен>.
+#   * <токен> — одноразовая ссылка из create_customer_file_upload_url (48 hex), её проверяет balance;
+#   * <ключ> — общий секрет приёмника: без него запрос на balance не уходит вовсе. Иначе любой
+#     мог бы слать через этот сервер запросы на balance с его адреса.
+# Здесь ничего не хранится и в журнал не пишется. Всё остальное под /balance-upload/ —
+# пустой 404, до balance не доходит.
+
+@balance_upload path /balance-upload /balance-upload/*
+handle @balance_upload {
+	@balance_upload_put {
+		method PUT
+		path_regexp balance_token ^/balance-upload/__RELAY_KEY__/([0-9a-f]{48})$
+	}
+	handle @balance_upload_put {
+		# balance принимает до 100 МБ; запас на заголовки
+		request_body {
+			max_size 101MB
+		}
+		# Строку запроса клиента на balance не передаём: адрес собирается здесь целиком
+		rewrite * /upload/?t={re.balance_token.1}
+		# Host и имя в TLS для https-адреса Caddy сам ставит по адресу balance
+		reverse_proxy https://balance.99p.ru {
+			header_up -Cookie
+			header_up -Authorization
+			# Клиента Caddy видит как 127.0.0.1 (перед ним Xray), поэтому адрес не
+			# передаём: в журнале balance останется честный адрес этого сервера
+			header_up -X-Forwarded-For
+			header_up -X-Real-IP
+			header_up -Forwarded
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 120s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}

@@ -1,6 +1,24 @@
 // Конфигурация из окружения. Все URL без хвостового слэша.
 function trim(u: string): string { return u.replace(/\/+$/, ""); }
 
+/**
+ * Необязательный публичный адрес: пусто или абсолютный http(s)-адрес.
+ * С опечаткой сервер не стартует: иначе агенты получали бы ссылку, по которой их
+ * не пустят, и поломка выглядела бы как отказ сети. Упавший контейнер видно в docker ps.
+ */
+function optionalUrl(value: string | undefined, name: string): string {
+  const url = trim((value || "").trim());
+  if (!url) return "";
+  try {
+    const { protocol, host } = new URL(url);
+    if ((protocol === "https:" || protocol === "http:") && host) return url;
+  } catch {
+    // сообщение ниже — общее для обоих случаев
+  }
+  console.error(`[balance-mcp] FATAL: ${name}=${JSON.stringify(url)} — нужен абсолютный http(s)-адрес или пусто`);
+  process.exit(1);
+}
+
 export const CFG = {
   port: parseInt(process.env.PORT || "8080", 10),
 
@@ -43,4 +61,13 @@ export const CFG = {
   dadataToken: process.env.DADATA_TOKEN || "",
   // Форма наименования из ЕГРЮЛ: "full" (полное с ОПФ) или "short". По умолчанию full.
   dadataNameForm: (process.env.DADATA_NAME_FORM || "full").toLowerCase() === "short" ? "short" : "full",
+
+  // Приёмник загрузки файлов на другом домене (upload-relay/), который пересылает
+  // PUT на balance как /upload/?t=<токен>. Значение — адрес вместе с ключом приёмника,
+  // например https://cloudai.am/balance-upload/<ключ>; токен дописывается в конец.
+  //
+  // Если задан, create_customer_file_upload_url отдаёт приёмник ОСНОВНЫМ адресом, а
+  // прямую ссылку на balance — запасной: в разрешённых доменах облачной среды Claude
+  // у владельца только cloudai.am, balance.99p.ru туда не добавлен. Пусто — ссылка одна, прямая.
+  uploadRelayBase: optionalUrl(process.env.BALANCE_UPLOAD_RELAY_BASE, "BALANCE_UPLOAD_RELAY_BASE"),
 };

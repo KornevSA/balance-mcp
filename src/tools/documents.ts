@@ -144,7 +144,8 @@ export function registerDocumentTools(server: McpServer) {
   // ---- вложения к документу (таблица doc_files, миграция 114) ----------------
   // Файл принадлежит КОНТРАГЕНТУ (files), к документу его привязывает отдельная
   // связь. Отсюда порядок действий: сначала файл появляется у контрагента
-  // (upload_customer_file / upload_customer_file_from_url / create_customer_upload_link),
+  // (create_customer_file_upload_url / upload_customer_file / upload_customer_file_from_url /
+  // create_customer_upload_link),
   // потом attach_file_to_document. Одного файла хватает на несколько документов —
   // отчёт за период прикрепляется и к счёту, и к УПД, не задваиваясь на диске.
 
@@ -168,8 +169,9 @@ export function registerDocumentTools(server: McpServer) {
       "Привязать УЖЕ ЗАГРУЖЕННЫЙ файл контрагента к его документу — например отчёт-детализацию к УПД. " +
       "file_id берётся из list_customer_files (или из ответа upload_customer_file). Файл обязан " +
       "принадлежать тому же контрагенту, что и документ. " +
-      "Байты сюда не передаются: сначала загрузите файл контрагенту (upload_customer_file, " +
-      "upload_customer_file_from_url или create_customer_upload_link), потом прикрепите. " +
+      "Байты сюда не передаются: сначала загрузите файл контрагенту (create_customer_file_upload_url — " +
+      "файл у вас на диске; upload_customer_file, upload_customer_file_from_url или " +
+      "create_customer_upload_link), потом прикрепите. " +
       "Один файл можно прикрепить к нескольким документам — вызовите инструмент для каждого " +
       "(отчёт за период обычно относится и к счёту, и к акту). " +
       "kind — смысл вложения: report (отчёт/детализация), signed_scan (подписанный экземпляр), " +

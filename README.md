@@ -22,6 +22,8 @@ TypeScript + `@modelcontextprotocol/sdk`, транспорт **streamable HTTP**
 | `get_customer_settlement` | **взаиморасчёты** (сальдо/обороты, поступления/реализации) |
 | `find_missing_acts` | **детектор забытых актов** на конец месяца |
 | `list_customer_files`, `get_customer_file` | файлы контрагента |
+| `create_customer_file_upload_url` | **свой файл агента → «Файлы контрагента»**: на каждый файл одноразовая ссылка на час с заданным именем, агент грузит `curl -sS -T <путь> <ссылка>` мимо модели и получает `file_id` (дальше `attach_file_to_contract` / `attach_file_to_document`). Основной адрес — приёмник на cloudai.am (`upload-relay/`), прямой на balance — запасной. Скоуп `files:write` + `customer.edit`, зона дилера |
+| `upload_customer_file`, `upload_customer_file_from_url`, `create_customer_upload_link` | небольшой файл base64; файл по публичной ссылке (качает сервер); ссылка загрузки для человека в браузере |
 | `get_brand_document`, `get_brand_contract_blank`, `get_customer_contract_document` | **типовой договор бренда** («Шаблоны документов» balance): исполнитель, НДС и оглавление; бланк и договор, заполненный на контрагента — `text` по разделам (`section=N`) или `pdf`/`docx`/`html` ссылкой; первая строка ответа — что собрано (бланк, договор клиента по записи со статусом или ПРОЕКТ) и другие договоры клиента. Описание и бланк — скоуп `organizations:read` или `customers:read` (пользователю — ещё право `doctemplates.view` или `customer.view`); договор на контрагента — `customers:read` + `customer.view` и зона дилера |
 | `get_contract_document` | **любой договор клиента по записи** (`contract_id` из `list_contracts`) — то же, что «Просмотр» и кнопки PDF/DOCX в карточке договора: форма, номер, дата, исполнитель, бренд и НДС из записи; `pdf`/`docx`/`html` ссылкой или `text` по разделам (`section=N`), статус договора — первой строкой. Скоуп `customers:read` + `customer.view` и зона дилера |
 | `list_contract_files`, `attach_file_to_contract`, `detach_file_from_contract` | **файлы договора**: список вложений, прикрепить уже загруженный файл контрагента (подписанный клиентом скан) по `file_id`, открепить (файл остаётся у контрагента). У вложения один договор; статус договора не меняется — подписан → `update_contract`. Список — `files:read` + `files.view`, запись — `files:write` + `customer.edit`, зона дилера |
@@ -97,6 +99,16 @@ MCP в 1С не ходит: тулзы зовут balance `/api/v1/onec/…`, `/
 не приходил вообще. Ограничения: `MCP_LINK_TTL_MIN` (30), `MCP_LINK_MAX_BYTES` (64 МБ на файл),
 `MCP_LINK_STORE_MAX_BYTES` (256 МБ на все живые ссылки).
 
+### Файлы принимаются ссылкой, а не байтами
+
+Обратный путь — `create_customer_file_upload_url`: агент получает ссылку на один файл
+(`/upload/?t=<токен>`, balance миграция 212 — имя файла хранится на ссылке) и грузит его
+`curl -T` (PUT, тело — файл). Ответ — JSON с `file_id`, `size_bytes`, `sha256`; заголовок
+`X-Content-SHA256` (необязательный) balance сверяет сам. Облачной среде Claude
+balance.99p.ru недоступен (в разрешённых доменах только cloudai.am), поэтому при заданном
+`BALANCE_UPLOAD_RELAY_BASE` основной адрес — приёмник `https://cloudai.am/balance-upload/<ключ>/<токен>`,
+который пересылает PUT на balance (`upload-relay/README.md`), а прямая ссылка — запасная.
+
 ## Архитектура развёртывания (важно)
 
 balance-mcp **не разворачивается сам по себе** — он поднимается как сервис в составе
@@ -150,3 +162,4 @@ Claude сам откроет вход в balance + экран согласия �
 | `BALANCE_OAUTH_INTERNAL` | `http://web` | `http://web` |
 | `PUBLIC_URL` | `http://localhost:8080/mcp` | `https://balance.99p.ru/mcp` |
 | `MCP_INTROSPECTION_CLIENT_ID/SECRET` | пусто (само-регистрация) | пусто (само-регистрация) |
+| `BALANCE_UPLOAD_RELAY_BASE` | пусто (только прямая ссылка) | `https://cloudai.am/balance-upload/<ключ>` (`upload-relay/README.md`) |
